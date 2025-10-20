@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ReachInbox Onebox</title>
+    <style>
+        body { font-family: sans-serif; margin: 20px; background-color: #f4f7f9; }
+        header { padding-bottom: 20px; border-bottom: 2px solid #ddd; margin-bottom: 20px; }
+        .controls { display: flex; gap: 10px; margin-bottom: 20px; align-items: center; }
+        .email-list { border: 1px solid #ccc; background-color: #fff; border-radius: 8px; }
+        .email-item { padding: 15px; border-bottom: 1px solid #eee; cursor: pointer; transition: background-color 0.2s; }
+        .email-item:hover { background-color: #f9f9f9; }
+        .email-item:last-child { border-bottom: none; }
+        .header-line { display: flex; justify-content: space-between; align-items: center; font-size: 0.9em; margin-bottom: 5px; }
+        .subject { font-weight: bold; font-size: 1.1em; color: #333; }
+        .meta { color: #666; font-size: 0.85em; }
+        .ai-tag { padding: 4px 8px; border-radius: 12px; font-size: 0.75em; font-weight: bold; color: white; margin-left: 10px; }
+        .Interested { background-color: #28a745; }
+        .MeetingBooked { background-color: #007bff; }
+        .NotInterested { background-color: #ffc107; color: #333; }
+        .Spam { background-color: #dc3545; }
+        .OutOfOffice { background-color: #6c757d; }
+        .Uncategorized { background-color: #adb5bd; }
+        
+        /* Detail Pane & RAG */
+        .detail-pane { margin-top: 20px; padding: 20px; background-color: #fff; border: 1px solid #ccc; border-radius: 8px; }
+        .detail-body { white-space: pre-wrap; margin-top: 15px; padding: 10px; background-color: #f8f9fa; border-radius: 4px; border: 1px solid #eee; max-height: 400px; overflow-y: auto; }
+        .reply-box { margin-top: 20px; padding-top: 20px; border-top: 1px dashed #ccc; }
+        textarea { width: 100%; height: 150px; padding: 10px; border: 1px solid #ccc; border-radius: 4px; resize: vertical; }
+        .loader { border: 4px solid #f3f3f3; border-top: 4px solid #3498db; border-radius: 50%; width: 20px; height: 20px; animation: spin 2s linear infinite; display: none; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>ReachInbox AI Onebox 📧</h1>
+        <p>Real-time IMAP synchronization and AI categorization demo.</p>
+    </header>
+
+    <div class="controls">
+        <input type="text" id="search-input" placeholder="Search subject or body..." style="padding: 8px; width: 300px;">
+        <select id="account-filter" style="padding: 8px;">
+            <option value="">All Accounts</option>
+        </select>
+        <select id="folder-filter" style="padding: 8px;">
+            <option value="">All Folders</option>
+            <option value="INBOX">INBOX</option>
+            <option value="Sent">Sent</option>
+        </select>
+        <button onclick="fetchEmails(0)" style="padding: 8px 15px;">Search/Filter</button>
+        <span id="total-results" class="meta"></span>
+    </div>
+
+    <div style="display: flex; gap: 20px;">
+        <div style="flex: 1;">
+            <h2>Email List</h2>
+            <div id="email-list" class="email-list">
+                <p style="text-align: center; padding: 20px;">Loading emails...</p>
+            </div>
+            <div style="display: flex; justify-content: space-between; margin-top: 10px;">
+                <button onclick="prevPage()" id="prev-btn" disabled>Previous</button>
+                <button onclick="nextPage()" id="next-btn" disabled>Next</button>
+            </div>
+        </div>
+
+        <div style="flex: 1;">
+            <div id="email-detail" class="detail-pane" style="display: none;">
+                <h2>Email Detail</h2>
+                <div class="header-line">
+                    <span id="detail-subject" class="subject"></span>
+                    <span id="detail-tag" class="ai-tag"></span>
+                </div>
+                <div class="meta">
+                    From: <span id="detail-from"></span> | To: <span id="detail-to"></span> | Date: <span id="detail-date"></span>
+                </div>
+                <div id="detail-body" class="detail-body"></div>
+
+                <div class="reply-box">
+                    <h3>Suggested Reply (RAG)</h3>
+                    <button id="suggest-btn" onclick="suggestReply()" disabled>Suggest Reply</button>
+                    <span id="rag-loader" class="loader"></span>
+                    <textarea id="suggested-reply-area" placeholder="Suggested reply will appear here..." readonly></textarea>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentPage = 0;
+        let selectedEmail = null;
+
+        // 5.2 GET /api/accounts
+        async function fetchAccounts() {
+            try {
+                const response = await fetch('/api/accounts');
+                const accounts = await response.json();
+                const select = document.getElementById('account-filter');
+                accounts.forEach(acc => {
+                    const option = document.createElement('option');
+                    option.value = acc;
+                    option.textContent = acc;
+                    select.appendChild(option);
+                });
+            } catch (e) {
+                console.error("Failed to fetch accounts:", e);
+            }
+        }
+
+        // 5.2 GET /api/emails/search?q=...&account=...&folder=...
+        async function fetchEmails(page) {
+            currentPage = page;
+            const q = document.getElementById('search-input').value;
+            const accountId = document.getElementById('account-filter').value;
+            const folder = document.getElementById('folder-filter').value;
+            
+            const listElement = document.getElementById('email-list');
+            listElement.innerHTML = '<p style="text-align: center; padding: 20px;">Searching...</p>';
+            document.getElementById('email-detail').style.display = 'none';
+
+            const params = new URLSearchParams({
+                q,
+                accountId,
+                folder,
+                page: currentPage.toString(),
+                size: '20' 
+            }).toString();
+
+            try {
+                const response = await fetch(`/api/emails/search?${params}`);
+                const data = await response.json();
+                renderEmailList(data.emails);
+                updatePagination(data.total, data.emails.length);
+                document.getElementById('total-results').textContent = `Total: ${data.total}`;
+            } catch (e) {
+                listElement.innerHTML = '<p style="text-align: center; padding: 20px; color: red;">Error loading emails.</p>';
+                console.error("Fetch error:", e);
+            }
+        }
+
+        function renderEmailList(emails) {
+            const listElement = document.getElementById('email-list');
+            listElement.innerHTML = ''; 
+
+            if (emails.length === 0) {
+                listElement.innerHTML = '<p style="text-align: center; padding: 20px;">No emails found.</p>';
+                return;
+            }
+
+            emails.forEach(email => {
+                const item = document.createElement('div');
+                item.className = 'email-item';
+                item.onclick = () => showDetail(email);
+                
+                // 5.1 AI Tag Display
+                const aiCategoryClass = email.aiCategory.replace(/\s/g, ''); // Remove spaces for CSS class
+                
+                item.innerHTML = `
+                    <div class="header-line">
+                        <span class="subject">${email.subject || '(No Subject)'}</span>
+                        <span class="ai-tag ${aiCategoryClass}">${email.aiCategory}</span>
+                    </div>
+                    <div class="meta">
+                        From: ${email.from.split('@')[0]} | Folder: ${email.folder} | ${new Date(email.date).toLocaleDateString()}
+                    </div>
+                `;
+                listElement.appendChild(item);
+            });
+        }
+
+        function showDetail(email) {
+            selectedEmail = email;
+            document.getElementById('email-detail').style.display = 'block';
+            document.getElementById('detail-subject').textContent = email.subject || '(No Subject)';
+            document.getElementById('detail-from').textContent = email.from;
+            document.getElementById('detail-to').textContent = email.to.join(', ');
+            document.getElementById('detail-date').textContent = new Date(email.date).toLocaleString();
+            document.getElementById('detail-body').textContent = email.body || 'No text body available.';
+            
+            const tagElement = document.getElementById('detail-tag');
+            tagElement.textContent = email.aiCategory;
+            tagElement.className = `ai-tag ${email.aiCategory.replace(/\s/g, '')}`;
+
+            // Reset RAG box
+            document.getElementById('suggested-reply-area').value = '';
+            document.getElementById('suggest-btn').disabled = false;
+        }
+
+        function updatePagination(total, currentCount) {
+            const size = 20; // Matches backend default
+            document.getElementById('prev-btn').disabled = currentPage === 0;
+            document.getElementById('next-btn').disabled = (currentPage + 1) * size >= total;
+        }
+
+        function prevPage() {
+            if (currentPage > 0) fetchEmails(currentPage - 1);
+        }
+
+        function nextPage() {
+            fetchEmails(currentPage + 1);
+        }
+        
+        // Phase 6.2: POST /api/emails/:id/suggest-reply
+        async function suggestReply() {
+            if (!selectedEmail) return;
+
+            const btn = document.getElementById('suggest-btn');
+            const loader = document.getElementById('rag-loader');
+            const textarea = document.getElementById('suggested-reply-area');
+            
+            btn.disabled = true;
+            loader.style.display = 'inline-block';
+            textarea.value = "Generating reply using RAG pipeline (Retrieval-Augmented Generation)...";
+
+            try {
+                const response = await fetch(`/api/emails/${selectedEmail.id}/suggest-reply`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email: selectedEmail }) // Send the full email for context
+                });
+
+                if (!response.ok) {
+                     throw new Error('Backend failed to generate reply.');
+                }
+                
+                const data = await response.json();
+                textarea.value = data.suggestedReply || "Could not generate a suggestion. Check backend logs.";
+
+            } catch (e) {
+                console.error("RAG Error:", e);
+                textarea.value = `Error generating reply: ${e.message}`;
+            } finally {
+                btn.disabled = false;
+                loader.style.display = 'none';
+            }
+        }
+
+
+        // Initialization
+        fetchAccounts();
+        fetchEmails(0);
+    </script>
+</body>
+</html>
